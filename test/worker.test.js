@@ -1,6 +1,8 @@
 // Runs the worker against mocked upstream APIs: node --test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
 const memCache = new Map();
 globalThis.caches = {
@@ -112,4 +114,38 @@ test("errors follow Accept-Language", async () => {
 
 test("FEED_KEY is enforced", async () => {
   assert.equal((await get("address=x&municipality=y", { FEED_KEY: "s" })).status, 403);
+});
+
+test("FEED_KEY accepts the right key", async () => {
+  assert.equal((await get("address=Storgata%201&municipality=3201&key=s", { FEED_KEY: "s" })).status, 200);
+  assert.equal((await get("address=Storgata%201&municipality=3201&key=ss", { FEED_KEY: "s" })).status, 403);
+});
+
+test("overlong parameters are rejected before any lookup", async () => {
+  const before = calls.length;
+  assert.equal((await get(`address=${"a".repeat(201)}&municipality=3201`)).status, 400);
+  assert.equal(calls.length, before);
+});
+
+test("cache ignores extra parameters, case and spacing", async () => {
+  memCache.clear();
+  const put = [];
+  const ctx2 = { waitUntil: (p) => put.push(p) };
+  await worker.fetch(new Request("https://x.workers.dev/feed?address=Storgata%201&municipality=3201"), {}, ctx2);
+  await Promise.all(put);
+  const before = calls.length;
+  const r = await worker.fetch(new Request("https://x.workers.dev/feed?municipality=3201&address=%20storgata%20%201&x=1"), {}, ctx2);
+  assert.equal(r.status, 200);
+  assert.equal(calls.length, before);
+});
+
+test("CSP hashes match the inline script and style", async () => {
+  const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  const headers = await readFile(new URL("../public/_headers", import.meta.url), "utf8");
+  for (const tag of ["script", "style"]) {
+    const blocks = [...html.matchAll(new RegExp(`<${tag}>([^]*?)</${tag}>`, "g"))];
+    assert.equal(blocks.length, 1, `expected one inline <${tag}>`);
+    const hash = `'sha256-${createHash("sha256").update(blocks[0][1]).digest("base64")}'`;
+    assert.ok(headers.includes(`${tag}-src ${hash}`), `update ${tag}-src in public/_headers to ${hash}`);
+  }
 });
