@@ -20,9 +20,10 @@ jobs:
             echo "::error::Set the CANARY_FEED_URL secret to a feed URL that should have dates"
             exit 1
           fi
-          status=$(curl -sS --retry 3 --retry-delay 10 -o feed.ics -w '%{http_code}' "$FEED_URL")
+          # Logs are public, and error bodies can contain the address, so only the status is printed.
+          status=$(curl -s --retry 3 --retry-delay 10 -o feed.ics -w '%{http_code}' "$FEED_URL" || true)
           if [ "$status" != 200 ]; then
-            echo "::error::Feed returned HTTP $status: $(head -c 300 feed.ics)"
+            echo "::error::Feed returned HTTP $status"
             exit 1
           fi
           today=$(date -u +%Y%m%d)

@@ -149,3 +149,26 @@ test("CSP hashes match the inline script and style", async () => {
     assert.ok(headers.includes(`${tag}-src ${hash}`), `update ${tag}-src in public/_headers to ${hash}`);
   }
 });
+
+test("only GET and HEAD are allowed", async () => {
+  const r = await worker.fetch(new Request("https://x.workers.dev/feed?address=a&municipality=b", { method: "POST" }), {}, ctx);
+  assert.equal(r.status, 405);
+  assert.equal(r.headers.get("Allow"), "GET, HEAD");
+});
+
+test("cache misses are rate limited per IP, cache hits are not", async () => {
+  memCache.clear();
+  const keys = [];
+  const env = { FEED_LIMITER: { limit: async ({ key }) => (keys.push(key), { success: keys.length <= 1 }) } };
+  const put = [];
+  const ctx2 = { waitUntil: (p) => put.push(p) };
+  const req = (address) =>
+    worker.fetch(new Request(`https://x.workers.dev/feed?address=${address}&municipality=3201`, { headers: { "CF-Connecting-IP": "203.0.113.7" } }), env, ctx2);
+  assert.equal((await req("Storgata%201")).status, 200);
+  await Promise.all(put);
+  assert.equal((await req("Storgata%201")).status, 200, "cache hit skips the limiter");
+  const limited = await req("Storgata%202");
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("Retry-After"), "60");
+  assert.deepEqual(keys, ["203.0.113.7", "203.0.113.7"]);
+});

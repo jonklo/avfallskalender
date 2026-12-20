@@ -21,6 +21,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname !== "/feed") return text("Not found", 404);
+    if (req.method !== "GET" && req.method !== "HEAD") return text("Method not allowed", 405, { Allow: "GET, HEAD" });
     const p = url.searchParams;
 
     if (env.FEED_KEY && !sameSecret(p.get("key") ?? "", env.FEED_KEY)) {
@@ -36,6 +37,11 @@ export default {
     const cacheKey = new Request(`${url.origin}/feed?${new URLSearchParams({ address, municipality }).toString().toLowerCase()}`);
     const cached = await caches.default.match(cacheKey);
     if (cached) return cached;
+
+    const ip = req.headers.get("CF-Connecting-IP");
+    if (env.FEED_LIMITER && ip && !(await env.FEED_LIMITER.limit({ key: ip })).success) {
+      return text("Too many requests", 429, { "Retry-After": "60" });
+    }
 
     try {
       const addr = await lookupAddress(address, municipality);
@@ -271,9 +277,9 @@ function httpError(message, status, nb) {
   return Object.assign(new Error(message), { status, nb });
 }
 
-function text(body, status = 200) {
+function text(body, status = 200, headers = {}) {
   return new Response(body, {
     status,
-    headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+    headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", ...headers },
   });
 }

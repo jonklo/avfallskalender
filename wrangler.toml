@@ -8,6 +8,14 @@ directory = "./public"
 
 [previews]
 
+# Per-IP limit on feed requests that miss the cache, so the worker can't be used to hammer the upstream APIs.
+# Calendar apps fetch a feed at most a few times a day; Google Calendar fetches for all its users from a
+# shared pool of IPs, so keep this generous.
+[[ratelimits]]
+name = "FEED_LIMITER"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
 # Off so no requests (which contain addresses) are logged.
 [observability]
 enabled = false
