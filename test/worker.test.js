@@ -43,6 +43,9 @@ globalThis.fetch = async (input, init = {}) => {
     });
   }
   if (url.includes("norkart")) {
+    if (init.headers?.Kommunenr === "9998") {
+      return new Response("<html><body><h2>The request is blocked.</h2></body></html>", { status: 403 });
+    }
     if (url.includes("fraksjoner")) return json([{ Id: 1, Navn: "Restavfall" }, { Id: 2, Navn: "Papir; papp" }, { Id: 3, Navn: "Matavfall" }]);
     return json([
       { FraksjonId: 1, Tommedatoer: ["2026-10-20T00:00:00", "2026-11-03T00:00:00"] },
@@ -148,4 +151,33 @@ test("CSP hashes match the inline script and style", async () => {
     const hash = `'sha256-${createHash("sha256").update(blocks[0][1]).digest("base64")}'`;
     assert.ok(headers.includes(`${tag}-src ${hash}`), `update ${tag}-src in public/_headers to ${hash}`);
   }
+});
+
+test("only GET and HEAD are allowed", async () => {
+  const r = await worker.fetch(new Request("https://x.workers.dev/feed?address=a&municipality=b", { method: "POST" }), {}, ctx);
+  assert.equal(r.status, 405);
+  assert.equal(r.headers.get("Allow"), "GET, HEAD");
+});
+
+test("cache misses are rate limited per IP, cache hits are not", async () => {
+  memCache.clear();
+  const keys = [];
+  const env = { FEED_LIMITER: { limit: async ({ key }) => (keys.push(key), { success: keys.length <= 1 }) } };
+  const put = [];
+  const ctx2 = { waitUntil: (p) => put.push(p) };
+  const req = (address) =>
+    worker.fetch(new Request(`https://x.workers.dev/feed?address=${address}&municipality=3201`, { headers: { "CF-Connecting-IP": "203.0.113.7" } }), env, ctx2);
+  assert.equal((await req("Storgata%201")).status, 200);
+  await Promise.all(put);
+  assert.equal((await req("Storgata%201")).status, 200, "cache hit skips the limiter");
+  const limited = await req("Storgata%202");
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("Retry-After"), "60");
+  assert.deepEqual(keys, ["203.0.113.7", "203.0.113.7"]);
+});
+
+test("upstream block reasons are passed on", async () => {
+  const r = await get("address=Storgata%201&municipality=9998");
+  assert.equal(r.status, 502);
+  assert.equal(await r.text(), "Min Renovasjon tommekalender: HTTP 403 (The request is blocked.)");
 });
