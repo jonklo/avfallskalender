@@ -1,5 +1,5 @@
 const NORKART_API =
-  "https://norkartrenovasjon.azurewebsites.net/proxyserver.ashx?server=" +
+  "https://minrenovasjonweb.api.nkprod.no/edge/proxyserver.ashx?server=" +
   "https://komteksky.norkart.no/MinRenovasjon.Api/api/";
 // Public key embedded in the Min Renovasjon apps. Not an official API; may change without notice.
 const NORKART_APP_KEY = "AE13DEEC-804F-4615-A74E-B4FAC11F0A30";
@@ -94,7 +94,11 @@ async function norkart(path, municipality) {
     RenovasjonAppKey: NORKART_APP_KEY,
     "User-Agent": USER_AGENT,
   });
-  if (!r.ok) throw httpError(`Min Renovasjon ${path.split("?")[0]}: HTTP ${r.status}`, 502);
+  if (!r.ok) {
+    // Include the start of the response body, which says why when Norkart's edge blocks a request.
+    const detail = (await r.text()).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+    throw httpError(`Min Renovasjon ${path.split("?")[0]}: HTTP ${r.status}${detail ? ` (${detail})` : ""}`, 502);
+  }
   return r.json();
 }
 

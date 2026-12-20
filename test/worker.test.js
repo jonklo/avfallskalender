@@ -43,6 +43,9 @@ globalThis.fetch = async (input, init = {}) => {
     });
   }
   if (url.includes("norkart")) {
+    if (init.headers?.Kommunenr === "9998") {
+      return new Response("<html><body><h2>The request is blocked.</h2></body></html>", { status: 403 });
+    }
     if (url.includes("fraksjoner")) return json([{ Id: 1, Navn: "Restavfall" }, { Id: 2, Navn: "Papir; papp" }, { Id: 3, Navn: "Matavfall" }]);
     return json([
       { FraksjonId: 1, Tommedatoer: ["2026-10-20T00:00:00", "2026-11-03T00:00:00"] },
@@ -171,4 +174,10 @@ test("cache misses are rate limited per IP, cache hits are not", async () => {
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get("Retry-After"), "60");
   assert.deepEqual(keys, ["203.0.113.7", "203.0.113.7"]);
+});
+
+test("upstream block reasons are passed on", async () => {
+  const r = await get("address=Storgata%201&municipality=9998");
+  assert.equal(r.status, 502);
+  assert.equal(await r.text(), "Min Renovasjon tommekalender: HTTP 403 (The request is blocked.)");
 });
