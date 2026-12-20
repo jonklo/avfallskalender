@@ -14,6 +14,8 @@ const OSLO_INTERVAL_DAYS = { 10000: 7, 20000: 7, 30000: 7, 40000: 14, 50000: 28 
 const OSLO_HORIZON_DAYS = 90;
 const ESTIMATE_NOTE = "Beregnet ut fra hvor ofte avfallet hentes. Kan avvike, for eksempel rundt helligdager.";
 const DAY_MS = 24 * 60 * 60 * 1000;
+const UPSTREAM_TIMEOUT_MS = 10_000;
+const MAX_PARAM_LENGTH = 200;
 
 export default {
   async fetch(req, env, ctx) {
@@ -21,26 +23,31 @@ export default {
     if (url.pathname !== "/feed") return text("Not found", 404);
     const p = url.searchParams;
 
-    if (env.FEED_KEY && p.get("key") !== env.FEED_KEY) {
+    if (env.FEED_KEY && !sameSecret(p.get("key") ?? "", env.FEED_KEY)) {
       return text("Forbidden", 403);
     }
-    if (!p.get("address") || !p.get("municipality")) {
+    const address = normalize(p.get("address"));
+    const municipality = normalize(p.get("municipality"));
+    if (!address || !municipality || address.length > MAX_PARAM_LENGTH || municipality.length > MAX_PARAM_LENGTH) {
       return text("Usage: /feed?address=<street and number>&municipality=<name or number>", 400);
     }
 
-    const cached = await caches.default.match(req);
+    // Key the cache on the address alone, so extra or reordered parameters can't bypass it and hit the upstream APIs.
+    const cacheKey = new Request(`${url.origin}/feed?${new URLSearchParams({ address, municipality }).toString().toLowerCase()}`);
+    const cached = await caches.default.match(cacheKey);
     if (cached) return cached;
 
     try {
-      const addr = await lookupAddress(p.get("address"), p.get("municipality"));
+      const addr = await lookupAddress(address, municipality);
       const collections = addr.municipality === OSLO ? await fetchOslo(addr) : await fetchMinRenovasjon(addr);
       const resp = new Response(buildIcs(addr, collections), {
         headers: {
           "Content-Type": "text/calendar; charset=utf-8",
           "Cache-Control": `public, max-age=${CACHE_SECONDS}`,
+          "X-Content-Type-Options": "nosniff",
         },
       });
-      ctx.waitUntil(caches.default.put(req, resp.clone()));
+      ctx.waitUntil(caches.default.put(cacheKey, resp.clone()));
       return resp;
     } catch (e) {
       console.error(e);
@@ -56,9 +63,7 @@ async function lookupAddress(address, municipality) {
   const q = new URLSearchParams({ sok: address, treffPerSide: "1" });
   q.set(/^\d{4}$/.test(municipality) ? "kommunenummer" : "kommunenavn", municipality);
 
-  const r = await fetch(`https://ws.geonorge.no/adresser/v1/sok?${q}`, {
-    headers: { "User-Agent": USER_AGENT },
-  });
+  const r = await upstream(`https://ws.geonorge.no/adresser/v1/sok?${q}`, { "User-Agent": USER_AGENT });
   if (!r.ok) throw httpError(`Address lookup failed: HTTP ${r.status}`, 502, `Adressesøket feilet: HTTP ${r.status}`);
   const a = (await r.json()).adresser?.[0];
   if (!a) {
@@ -78,8 +83,10 @@ async function lookupAddress(address, municipality) {
 // --- Collection schedule (Norkart Min Renovasjon) ---------------------------
 
 async function norkart(path, municipality) {
-  const r = await fetch(NORKART_API + path, {
-    headers: { Kommunenr: municipality, RenovasjonAppKey: NORKART_APP_KEY, "User-Agent": USER_AGENT },
+  const r = await upstream(NORKART_API + path, {
+    Kommunenr: municipality,
+    RenovasjonAppKey: NORKART_APP_KEY,
+    "User-Agent": USER_AGENT,
   });
   if (!r.ok) throw httpError(`Min Renovasjon ${path.split("?")[0]}: HTTP ${r.status}`, 502);
   return r.json();
@@ -112,7 +119,7 @@ async function fetchMinRenovasjon(addr) {
 async function fetchOslo(addr) {
   const qs = new URLSearchParams({ street: addr.street, number: addr.number, street_id: addr.streetCode });
   if (addr.letter) qs.set("letter", addr.letter);
-  const r = await fetch(`${OSLO_API}?${qs}`, { headers: { Accept: "application/json", "User-Agent": USER_AGENT } });
+  const r = await upstream(`${OSLO_API}?${qs}`, { Accept: "application/json", "User-Agent": USER_AGENT });
   if (!r.ok) throw httpError(`Oslo kommune: HTTP ${r.status}`, 502);
   const body = await r.json();
   const points = (body.result ?? body.data?.result)?.[0]?.HentePunkts ?? [];
@@ -234,11 +241,39 @@ function foldLine(line) {
   return parts.join("\r\n ");
 }
 
+// Fetch with a timeout, so a hanging upstream API fails fast instead of holding the request open.
+async function upstream(url, headers) {
+  try {
+    return await fetch(url, { headers, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
+  } catch (e) {
+    if (e.name !== "TimeoutError") throw e;
+    const host = new URL(url).hostname;
+    throw httpError(`Timed out waiting for ${host}`, 504, `Fikk ikke svar fra ${host} i tide`);
+  }
+}
+
+function normalize(value) {
+  return (value ?? "").trim().replace(/\s+/g, " ");
+}
+
+// Compares in constant time, so response timing doesn't reveal how much of the key was right.
+function sameSecret(given, expected) {
+  const enc = new TextEncoder();
+  const a = enc.encode(given);
+  const b = enc.encode(expected);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
+  return diff === 0;
+}
+
 // nb is the Norwegian message, shown when the request prefers Norwegian.
 function httpError(message, status, nb) {
   return Object.assign(new Error(message), { status, nb });
 }
 
 function text(body, status = 200) {
-  return new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+  });
 }

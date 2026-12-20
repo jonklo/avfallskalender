@@ -1,0 +1,7 @@
+# Security headers for the static page. The CSP hashes must match the inline <script> and <style>
+# in index.html; npm test checks them and prints the new values when the page changes.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-JmBX0SrpcEuDazPw64nM114gwMax3x3wIO+VYlQHT0Y='; style-src 'sha256-9dRsN16otHVMMi7fFjj9FevgDivraVXxO3mEnkOM9iM='; img-src 'self'; connect-src 'self' https://ws.geonorge.no; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
